@@ -135,7 +135,8 @@ function project(p){
   return { x: HALF_W + cx/cz*FOCAL, y: HALF_H - cy/cz*FOCAL, z: cz, behind:false };
 }
 function shade(rgb, n){
-  const b = 0.5 + 0.5*Math.max(0, n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]);
+  // weiches Licht à la Astroneer: hoher Grundanteil, sanfter Kontrast
+  const b = 0.62 + 0.38*Math.max(0, n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]);
   return "rgb("+((rgb[0]*b)|0)+","+((rgb[1]*b)|0)+","+((rgb[2]*b)|0)+")";
 }
 
@@ -190,7 +191,46 @@ function pushShadow(wx,wz, r){
 }
 
 /* ---- Formen (lokaler Raum, Zentrum im Ursprung) ---- */
-function shapeMesh(shape, s){
+const ROUND_D2 = 22*22;          // Boxen näher als 22 Einheiten werden abgerundet (LOD)
+const CYL_N = 9, DISC_N = 12;
+// Abgerundete Box (Ecken & Kanten angeschrägt) – weicher Astroneer-Look
+function roundBoxMesh(hx,hy,hz){
+  const c=Math.min(hx,hy,hz)*0.34;
+  const V=[]; const put=(x,y,z)=>{ V.push([x,y,z]); return V.length-1; };
+  const A={},B={},C={};
+  for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++){
+    const sx=ix?1:-1, sy=iy?1:-1, sz=iz?1:-1, k=""+ix+iy+iz;
+    A[k]=put(sx*hx, sy*(hy-c), sz*(hz-c));
+    B[k]=put(sx*(hx-c), sy*hy, sz*(hz-c));
+    C[k]=put(sx*(hx-c), sy*(hy-c), sz*hz);
+  }
+  const F=[];
+  for(const ix of[0,1]) F.push([A[ix+"00"],A[ix+"01"],A[ix+"11"],A[ix+"10"]]);
+  for(const iy of[0,1]) F.push([B["0"+iy+"0"],B["0"+iy+"1"],B["1"+iy+"1"],B["1"+iy+"0"]]);
+  for(const iz of[0,1]) F.push([C["00"+iz],C["01"+iz],C["11"+iz],C["10"+iz]]);
+  for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++){ const k=""+ix+iy+iz; F.push([A[k],B[k],C[k]]); }
+  for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++) F.push([A[ix+""+iy+"0"],B[ix+""+iy+"0"],B[ix+""+iy+"1"],A[ix+""+iy+"1"]]);
+  for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++) F.push([B["0"+iy+iz],C["0"+iy+iz],C["1"+iy+iz],B["1"+iy+iz]]);
+  for(let ix=0;ix<2;ix++)for(let iz=0;iz<2;iz++) F.push([A[ix+"0"+iz],C[ix+"0"+iz],C[ix+"1"+iz],A[ix+"1"+iz]]);
+  return {verts:V, faces:F};
+}
+function cylMesh(hx,hy,hz){       // Zylinder, Achse Y (Gliedmaßen, Fässer, Pfosten)
+  const N=CYL_N, V=[], top=[], bot=[];
+  for(let i=0;i<N;i++){ const a=i/N*Math.PI*2, x=Math.cos(a)*hx, z=Math.sin(a)*hz;
+    top.push(V.push([x,hy,z])-1); bot.push(V.push([x,-hy,z])-1); }
+  const F=[top.slice(), bot.slice().reverse()];
+  for(let i=0;i<N;i++){ const j=(i+1)%N; F.push([bot[i],bot[j],top[j],top[i]]); }
+  return {verts:V, faces:F};
+}
+function discMesh(hx,hy,hz){      // Scheibe/Rohr, Achse Z (Münze, Kanonenrohr)
+  const N=DISC_N, V=[], fr=[], bk=[];
+  for(let i=0;i<N;i++){ const a=i/N*Math.PI*2, x=Math.cos(a)*hx, y=Math.sin(a)*hy;
+    fr.push(V.push([x,y,hz])-1); bk.push(V.push([x,y,-hz])-1); }
+  const F=[fr.slice(), bk.slice().reverse()];
+  for(let i=0;i<N;i++){ const j=(i+1)%N; F.push([bk[i],bk[j],fr[j],fr[i]]); }
+  return {verts:V, faces:F};
+}
+function shapeMesh(shape, s, rounded){
   const hx=s[0],hy=s[1],hz=s[2];
   if(shape==="pyramid") return {
     verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],[0,hy,0]],
@@ -198,7 +238,10 @@ function shapeMesh(shape, s){
   if(shape==="prism") return {
     verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],[-hx,hy,0],[hx,hy,0]],
     faces:[[0,1,2,3],[0,1,5,4],[2,3,4,5],[0,3,4],[1,2,5]] };
-  return { // box / plate
+  if(shape==="cyl")  return cylMesh(hx,hy,hz);
+  if(shape==="disc") return discMesh(hx,hy,hz);
+  if(shape==="box" && rounded) return roundBoxMesh(hx,hy,hz);
+  return { // scharfe box / plate
     verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],
            [-hx,hy,-hz],[hx,hy,-hz],[hx,hy,hz],[-hx,hy,hz]], faces:BOX_FACES };
 }
@@ -208,27 +251,39 @@ function resolveColor(c){
   const p=(""+c).split(",").map(Number);
   return (p.length===3 && p.every(v=>isFinite(v))) ? p : [200,200,200];
 }
-/* Gelenk → Rotation eines Körperteils um die Lauf-/Schlag-Animation */
-function jointTransform(part, anim){
+/* Geteilte Gelenk-Drehpunkte pro Modell (Hüfte/Schulter) – einmal berechnen */
+function modelPivots(model){
+  if(model._piv) return model._piv;
+  let hip=0, sh=0;
+  for(const p of model.parts){ const top=p.offset[1]+p.size[1];
+    if(p.joint==="legL"||p.joint==="legR") hip=Math.max(hip,top);
+    if(p.joint==="armL"||p.joint==="armR") sh=Math.max(sh,top); }
+  return (model._piv={hip,sh});
+}
+/* Gelenk → Rotation eines Körperteils; ALLE Teile eines Glieds teilen EINEN Drehpunkt */
+function jointTransform(part, anim, piv){
   const j=part.joint;
   if(!j || j==="none") return null;
   if(j==="head") return {bob:anim.headBob, pivotY:0, ang:0};
-  let ang=0;
-  if(j==="legL") ang=anim.swing;
-  else if(j==="legR") ang=-anim.swing;
-  else if(j==="armL") ang=-anim.swing;
-  else if(j==="armR"||j==="tool") ang=anim.armR;
-  return {ang, pivotY: part.offset[1]+part.size[1], bob:0};
+  let ang=0, pivotY=piv.sh;
+  if(j==="legL"){ ang=anim.swing; pivotY=piv.hip; }
+  else if(j==="legR"){ ang=-anim.swing; pivotY=piv.hip; }
+  else if(j==="armL"){ ang=-anim.swing; }
+  else if(j==="armR"||j==="tool"){ ang=anim.armR; }   // Werkzeug schwingt mit dem rechten Arm
+  return {ang, pivotY, bob:0};
 }
-/* Ein ganzes Modell aus Teilen zeichnen (mit Blickrichtung, Skalierung, Animation, Tönung) */
+/* Ein ganzes Modell aus Teilen zeichnen (Blickrichtung, Skalierung, Animation, Tönung) */
 function drawModel(model, wx,wy,wz, facing, scale, anim, opts){
   opts=opts||{};
+  const piv=modelPivots(model);
+  const rounded = (opts.round!==false) &&
+    ((wx-eye[0])*(wx-eye[0]) + (wz-eye[2])*(wz-eye[2]) < ROUND_D2);   // Abrunden nur nah (LOD)
   const cF=Math.cos(facing), sF=Math.sin(facing);
   const toWorld=(x,y,z)=>{ x*=scale; y*=scale; z*=scale;
     return [wx + x*cF + z*sF, wy + y, wz - x*sF + z*cF]; };
   for(const part of model.parts){
-    const g=shapeMesh(part.shape, part.size);
-    const jt=jointTransform(part, anim);
+    const g=shapeMesh(part.shape, part.size, rounded);
+    const jt=jointTransform(part, anim, piv);
     const py=part.yaw?part.yaw*DEG:0, pc=Math.cos(py), ps=Math.sin(py);
     const bend=(x,y,z)=>{
       if(py){ const nx=x*pc+z*ps, nz=-x*ps+z*pc; x=nx; z=nz; }
@@ -287,8 +342,8 @@ const MODELS = {
     {name:"bootL_sole", shape:"plate", offset:[-0.24,0.03,0.06], size:[0.2,0.04,0.26], color:"bootSole", joint:"legL"},
     {name:"bootR", shape:"box", offset:[0.24,0.13,0.04], size:[0.19,0.13,0.24], color:"boot", joint:"legR"},
     {name:"bootR_sole", shape:"plate", offset:[0.24,0.03,0.06], size:[0.2,0.04,0.26], color:"bootSole", joint:"legR"},
-    {name:"legL", shape:"box", offset:[-0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legL"},
-    {name:"legR", shape:"box", offset:[0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legR"},
+    {name:"legL", shape:"cyl", offset:[-0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legL"},
+    {name:"legR", shape:"cyl", offset:[0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legR"},
     {name:"torso", shape:"box", offset:[0,1.02,0], size:[0.42,0.36,0.28], color:"suit"},
     {name:"belly_panel", shape:"plate", offset:[0,0.98,0.28], size:[0.28,0.24,0.02], color:"suitDark"},
     {name:"belt", shape:"box", offset:[0,0.72,0], size:[0.44,0.09,0.3], color:"belt"},
@@ -297,9 +352,9 @@ const MODELS = {
     {name:"strapR", shape:"plate", offset:[0.2,1.12,0.28], size:[0.09,0.32,0.02], color:"strap"},
     {name:"backpack", shape:"box", offset:[0,1.08,-0.34], size:[0.32,0.3,0.14], color:"pack"},
     {name:"backpack_flap", shape:"plate", offset:[0,1.28,-0.42], size:[0.3,0.1,0.04], color:"packStrap"},
-    {name:"armL", shape:"box", offset:[-0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armL"},
+    {name:"armL", shape:"cyl", offset:[-0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armL"},
     {name:"gloveL", shape:"box", offset:[-0.56,0.66,0.02], size:[0.16,0.14,0.18], color:"glove", joint:"armL"},
-    {name:"armR", shape:"box", offset:[0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armR"},
+    {name:"armR", shape:"cyl", offset:[0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armR"},
     {name:"gloveR", shape:"box", offset:[0.56,0.66,0.02], size:[0.16,0.14,0.18], color:"glove", joint:"armR"},
     {name:"neck", shape:"box", offset:[0,1.44,0], size:[0.16,0.08,0.16], color:"skinShade", joint:"head"},
     {name:"head", shape:"box", offset:[0,1.78,0], size:[0.36,0.32,0.34], color:"skin", joint:"head"},
@@ -315,7 +370,7 @@ const MODELS = {
     {name:"hardhat_brim", shape:"plate", offset:[0,2.04,0.34], size:[0.42,0.05,0.12], color:"helmetShade", joint:"head"},
     {name:"headlamp", shape:"box", offset:[0,2.12,0.4], size:[0.1,0.09,0.06], color:"lampRim", joint:"head"},
     {name:"headlamp_glass", shape:"plate", offset:[0,2.12,0.47], size:[0.07,0.07,0.02], color:"lamp", joint:"head"},
-    {name:"pick_handle", shape:"box", offset:[0.56,0.5,0.34], size:[0.05,0.44,0.05], color:"handleWood", joint:"tool"},
+    {name:"pick_handle", shape:"cyl", offset:[0.56,0.5,0.34], size:[0.05,0.44,0.05], color:"handleWood", joint:"tool"},
     {name:"pick_head", shape:"box", offset:[0.56,0.96,0.34], size:[0.36,0.08,0.08], color:"pickHead", joint:"tool"},
     {name:"pick_tipL", shape:"pyramid", offset:[0.16,0.96,0.34], size:[0.1,0.08,0.1], color:"pickHeadDark", joint:"tool", yaw:90},
     {name:"pick_tipR", shape:"pyramid", offset:[0.96,0.96,0.34], size:[0.1,0.08,0.1], color:"pickHeadDark", joint:"tool", yaw:270},
@@ -323,16 +378,16 @@ const MODELS = {
   enemy: { name:"Grummel-Kobold", parts:[
     {name:"footL", shape:"box", offset:[-0.24,0.1,0.02], size:[0.18,0.1,0.22], color:"goblinBoot", joint:"legL"},
     {name:"footR", shape:"box", offset:[0.24,0.1,0.02], size:[0.18,0.1,0.22], color:"goblinBoot", joint:"legR"},
-    {name:"legL", shape:"box", offset:[-0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legL"},
-    {name:"legR", shape:"box", offset:[0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legR"},
+    {name:"legL", shape:"cyl", offset:[-0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legL"},
+    {name:"legR", shape:"cyl", offset:[0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legR"},
     {name:"belly", shape:"box", offset:[0,0.78,0.02], size:[0.44,0.32,0.32], color:"goblinSkin"},
     {name:"belly_patch", shape:"plate", offset:[0,0.72,0.34], size:[0.28,0.22,0.02], color:"goblinBelly"},
     {name:"rag", shape:"box", offset:[0,0.5,0], size:[0.46,0.16,0.34], color:"goblinRag"},
     {name:"rag_tornL", shape:"prism", offset:[-0.3,0.32,0], size:[0.14,0.14,0.3], color:"goblinRagDark", yaw:180},
     {name:"rag_tornR", shape:"prism", offset:[0.3,0.32,0], size:[0.14,0.14,0.3], color:"goblinRagDark", yaw:180},
-    {name:"armL", shape:"box", offset:[-0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armL"},
+    {name:"armL", shape:"cyl", offset:[-0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armL"},
     {name:"fistL", shape:"box", offset:[-0.56,0.52,0.02], size:[0.16,0.13,0.17], color:"goblinSkinDark", joint:"armL"},
-    {name:"armR", shape:"box", offset:[0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armR"},
+    {name:"armR", shape:"cyl", offset:[0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armR"},
     {name:"fistR", shape:"box", offset:[0.56,0.52,0.02], size:[0.16,0.13,0.17], color:"goblinSkinDark", joint:"armR"},
     {name:"head", shape:"box", offset:[0,1.28,0.02], size:[0.36,0.3,0.32], color:"goblinSkin", joint:"head"},
     {name:"earL", shape:"pyramid", offset:[-0.44,1.34,0], size:[0.1,0.16,0.1], color:"goblinSkinDark", joint:"head", yaw:270},
@@ -343,7 +398,7 @@ const MODELS = {
     {name:"mouth", shape:"box", offset:[0,1.12,0.32], size:[0.22,0.06,0.03], color:"goblinRagDark", joint:"head"},
     {name:"fangL", shape:"pyramid", offset:[-0.1,1.19,0.34], size:[0.05,0.09,0.05], color:"goblinTooth", joint:"head", yaw:180},
     {name:"fangR", shape:"pyramid", offset:[0.1,1.19,0.34], size:[0.05,0.09,0.05], color:"goblinTooth", joint:"head", yaw:180},
-    {name:"club_handle", shape:"box", offset:[0.56,0.66,0.3], size:[0.05,0.34,0.05], color:"clubWood", joint:"tool"},
+    {name:"club_handle", shape:"cyl", offset:[0.56,0.66,0.3], size:[0.05,0.34,0.05], color:"clubWood", joint:"tool"},
     {name:"club_head", shape:"box", offset:[0.56,1.06,0.3], size:[0.16,0.16,0.16], color:"clubDark", joint:"tool"},
     {name:"club_spike", shape:"pyramid", offset:[0.56,1.06,0.48], size:[0.06,0.06,0.08], color:"goblinTooth", joint:"tool"},
   ]},
@@ -355,25 +410,25 @@ const MODELS = {
     {name:"door_knob", shape:"plate", offset:[0.28,0.95,2.16], size:[0.06,0.06,0.02], color:"buckle"},
     {name:"windowL", shape:"plate", offset:[-1.2,1.5,2.11], size:[0.36,0.36,0.02], color:"crystal"},
     {name:"windowR", shape:"plate", offset:[1.2,1.5,2.11], size:[0.36,0.36,0.02], color:"crystal"},
-    {name:"postFL", shape:"box", offset:[-2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
-    {name:"postFR", shape:"box", offset:[2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
-    {name:"postBL", shape:"box", offset:[-2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
-    {name:"postBR", shape:"box", offset:[2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postFL", shape:"cyl", offset:[-2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postFR", shape:"cyl", offset:[2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postBL", shape:"cyl", offset:[-2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postBR", shape:"cyl", offset:[2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
     {name:"roof", shape:"prism", offset:[0,2.9,0], size:[2.3,0.9,2.3], color:"lagerRoof"},
     {name:"roof_ridge", shape:"box", offset:[0,3.78,0], size:[0.1,0.08,2.3], color:"lagerRoofDark"},
     {name:"lantern", shape:"box", offset:[0,2,2.2], size:[0.12,0.16,0.1], color:"lagerLamp"},
-    {name:"mast", shape:"box", offset:[0,4.4,0], size:[0.08,0.7,0.08], color:"flagPole"},
+    {name:"mast", shape:"cyl", offset:[0,4.4,0], size:[0.08,0.7,0.08], color:"flagPole"},
     {name:"flag", shape:"plate", offset:[0.4,4.8,0], size:[0.4,0.28,0.02], color:"flag"},
   ]},
   turret: { name:"Wach-Turm", parts:[
     {name:"base", shape:"box", offset:[0,0.3,0], size:[0.6,0.3,0.6], color:"stone"},
     {name:"base_trim", shape:"plate", offset:[0,0.58,0], size:[0.64,0.05,0.64], color:"stoneDark"},
-    {name:"pillar", shape:"box", offset:[0,0.82,0], size:[0.34,0.3,0.34], color:"metalDark"},
+    {name:"pillar", shape:"cyl", offset:[0,0.82,0], size:[0.34,0.3,0.34], color:"metalDark"},
     {name:"head", shape:"box", offset:[0,1.22,0], size:[0.42,0.28,0.4], color:"metal", joint:"head"},
     {name:"drum", shape:"box", offset:[-0.4,1.28,-0.06], size:[0.14,0.2,0.2], color:"metalDark", joint:"head"},
     {name:"eye", shape:"plate", offset:[0,1.3,0.41], size:[0.1,0.08,0.02], color:"turretGlow", joint:"head"},
-    {name:"barrel", shape:"box", offset:[0,1.16,0.62], size:[0.12,0.12,0.5], color:"muzzle", joint:"head"},
-    {name:"muzzle_tip", shape:"box", offset:[0,1.16,1.06], size:[0.15,0.15,0.08], color:"buckle", joint:"head"},
+    {name:"barrel", shape:"disc", offset:[0,1.16,0.62], size:[0.12,0.12,0.5], color:"muzzle", joint:"head"},
+    {name:"muzzle_tip", shape:"disc", offset:[0,1.16,1.06], size:[0.15,0.15,0.08], color:"buckle", joint:"head"},
   ]},
   schrott: { name:"Schrott-Haufen", parts:[
     {name:"crate", shape:"box", offset:[0,0.34,0], size:[0.5,0.34,0.5], color:"scrap"},
@@ -395,11 +450,10 @@ const MODELS = {
     {name:"crystalTip", shape:"pyramid", offset:[0,1.5,0.06], size:[0.06,0.14,0.06], color:"crystalTip"},
   ]},
   coin: { name:"Münze", parts:[
-    {name:"disc", shape:"box", offset:[0,0.3,0], size:[0.3,0.3,0.06], color:"coinGold"},
-    {name:"rimTop", shape:"plate", offset:[0,0.6,0], size:[0.3,0.03,0.07], color:"coinGoldDark"},
-    {name:"rimBot", shape:"plate", offset:[0,0,0], size:[0.3,0.03,0.07], color:"coinGoldDark"},
-    {name:"shine", shape:"plate", offset:[-0.1,0.36,0.07], size:[0.06,0.14,0.02], color:"coinShine"},
-    {name:"star", shape:"plate", offset:[0.04,0.3,0.07], size:[0.1,0.1,0.02], color:"coinGoldDark", yaw:45},
+    {name:"rim", shape:"disc", offset:[0,0.3,0], size:[0.32,0.32,0.05], color:"coinGoldDark"},
+    {name:"face", shape:"disc", offset:[0,0.3,0.012], size:[0.27,0.27,0.055], color:"coinGold"},
+    {name:"star", shape:"plate", offset:[0.02,0.3,0.075], size:[0.09,0.09,0.02], color:"coinGoldDark", yaw:45},
+    {name:"shine", shape:"plate", offset:[-0.1,0.36,0.075], size:[0.05,0.12,0.02], color:"coinShine"},
   ]},
 };
 
@@ -411,16 +465,16 @@ const PROPS = {
     {name:"rockC", shape:"box", offset:[-0.22,0.5,-0.08], size:[0.18,0.16,0.18], color:"rockGrey", yaw:24},
   ]},
   tree: { name:"Baum", parts:[
-    {name:"trunk", shape:"box", offset:[0,0.5,0], size:[0.16,0.5,0.16], color:"wood"},
+    {name:"trunk", shape:"cyl", offset:[0,0.5,0], size:[0.16,0.5,0.16], color:"wood"},
     {name:"canopyA", shape:"box", offset:[0,1.2,0], size:[0.6,0.4,0.6], color:"leaf"},
     {name:"canopyB", shape:"box", offset:[0,1.72,0], size:[0.4,0.3,0.4], color:"leafDark"},
     {name:"canopyTip", shape:"pyramid", offset:[0,2.16,0], size:[0.3,0.34,0.3], color:"leaf"},
   ]},
   barrel: { name:"Fass", parts:[
-    {name:"body", shape:"box", offset:[0,0.42,0], size:[0.3,0.42,0.3], color:"barrel"},
-    {name:"bandTop", shape:"plate", offset:[0,0.72,0], size:[0.32,0.05,0.32], color:"metalDark"},
-    {name:"bandMid", shape:"plate", offset:[0,0.42,0], size:[0.32,0.05,0.32], color:"metalDark"},
-    {name:"lid", shape:"box", offset:[0,0.86,0], size:[0.28,0.05,0.28], color:"metal"},
+    {name:"body", shape:"cyl", offset:[0,0.42,0], size:[0.3,0.42,0.3], color:"barrel"},
+    {name:"bandTop", shape:"cyl", offset:[0,0.72,0], size:[0.32,0.05,0.32], color:"metalDark"},
+    {name:"bandMid", shape:"cyl", offset:[0,0.42,0], size:[0.32,0.05,0.32], color:"metalDark"},
+    {name:"lid", shape:"cyl", offset:[0,0.86,0], size:[0.28,0.05,0.28], color:"metal"},
   ]},
   fence: { name:"Zaun", parts:[
     {name:"postL", shape:"box", offset:[-0.4,0.28,0], size:[0.06,0.28,0.06], color:"lagerWood"},
@@ -484,7 +538,7 @@ function reset(){
   nodes = []; for(let i=0;i<8;i++) nodes.push(makeNode());
   enemies=[]; pickups=[]; shots=[]; floaties=[];
   coins=20; wave=0; camYaw=0; camKeyCooldown=0;
-  phase="build"; phaseTimer=18; spawnQueue=0; spawnTimer=0;
+  phase="build"; phaseTimer=45; spawnQueue=0; spawnTimer=0;
   running=true;
   document.getElementById("over").style.display="none";
 }
@@ -641,10 +695,10 @@ function update(dt){
     phaseTimer-=dt;
     if(phaseTimer<=0) startWave();
   } else if(phase==="wave"){
-    if(spawnQueue>0){ spawnTimer-=dt; if(spawnTimer<=0){ spawnEnemy(); spawnQueue--; spawnTimer=0.9; } }
+    if(spawnQueue>0){ spawnTimer-=dt; if(spawnTimer<=0){ spawnEnemy(); spawnQueue--; spawnTimer=1.1; } }
     else if(enemies.length===0){ // Welle geschafft
       const bonus=15+wave*5; coins+=bonus;
-      phase="build"; phaseTimer=12;
+      phase="build"; phaseTimer=30;
       addFloaty(P.x,P.z,"Welle geschafft! +"+bonus,"#3fb950");
     }
   }
@@ -653,7 +707,7 @@ function update(dt){
 
 function startWave(){
   wave++; phase="wave";
-  spawnQueue = 3 + Math.floor(wave*1.5);
+  spawnQueue = 2 + Math.floor(wave*1.3);
   spawnTimer = 0.3; sfx.wave();
 }
 function spawnEnemy(){
@@ -825,10 +879,13 @@ function drawOverlay(){
   ctx.beginPath(); ctx.moveTo(HALF_W-8,HALF_H); ctx.lineTo(HALF_W+8,HALF_H);
   ctx.moveTo(HALF_W,HALF_H-8); ctx.lineTo(HALF_W,HALF_H+8); ctx.stroke();
 
-  // Großes Wellen-Banner
-  if(phase==="build" && phaseTimer>0 && phaseTimer<16){
-    ctx.textAlign="center"; ctx.font="bold 22px Segoe UI"; ctx.fillStyle="rgba(63,185,80,.9)";
-    ctx.fillText("Baue ab & rüste in der Werkstatt (B) auf!", HALF_W, 40);
+  // Großes Wellen-Banner (Aufbau-/Erkundungsphase)
+  if(phase==="build" && phaseTimer>2){
+    ctx.textAlign="center"; ctx.font="bold 20px Segoe UI"; ctx.fillStyle="rgba(63,185,80,.92)";
+    const msg = wave===0
+      ? "Erkunde die Mine · baue Schrott & Erz ab (F) · rüste in der Werkstatt auf (B)"
+      : "Aufbauphase – abbauen & aufrüsten! Nächste Welle in "+Math.ceil(phaseTimer)+"s";
+    ctx.fillText(msg, HALF_W, 40);
   }
 }
 function panel(x,y,w,h){ ctx.fillStyle="rgba(13,17,23,.72)"; ctx.strokeStyle="#30363d";
