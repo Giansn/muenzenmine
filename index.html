@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Levis Münzen-Mine</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --ink:#e6edf3; --gold:#ffd33d; --acc:#3fb950; --red:#f85149; }
+  html,body{ margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font-family:"Segoe UI", system-ui, sans-serif; overflow:hidden;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  h1{ margin:6px 0 2px; font-size:20px; letter-spacing:1px; color:var(--gold);
+      text-shadow:2px 2px #000; }
+  #legend{ margin:0 0 8px; font-size:12px; opacity:.75; text-align:center; }
+  kbd{ background:#21262d; border:1px solid #30363d; border-bottom-width:2px;
+       border-radius:4px; padding:1px 5px; font-size:11px; color:#e6edf3; }
+  #wrap{ position:relative; }
+  canvas{ display:block; background:#0b1020; border:2px solid #30363d; border-radius:8px;
+          box-shadow:0 14px 50px rgba(0,0,0,.6); max-width:97vw; height:auto; }
+  /* Shop-Overlay */
+  #shop{ position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+         background:rgba(6,9,15,.82); border-radius:8px; }
+  #shopBox{ width:min(560px,92%); background:var(--panel); border:1px solid #30363d;
+            border-radius:12px; padding:16px 18px; box-shadow:0 10px 40px #000; }
+  #shopBox h2{ margin:0 0 4px; color:var(--gold); font-size:18px; }
+  #shopBox .sub{ margin:0 0 12px; font-size:12px; opacity:.7; }
+  .item{ display:flex; align-items:center; gap:10px; padding:8px 10px; margin:6px 0;
+         background:#0d1117; border:1px solid #30363d; border-radius:8px; }
+  .item .num{ width:20px; height:20px; flex:0 0 20px; text-align:center; line-height:20px;
+              background:#21262d; border-radius:5px; font-size:12px; }
+  .item .txt{ flex:1; }
+  .item .txt b{ font-size:14px; }
+  .item .txt small{ display:block; opacity:.65; font-size:11px; }
+  .item .buy{ font-size:13px; font-weight:bold; color:#0d1117; background:var(--gold);
+              border:none; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  .item .buy:disabled{ background:#30363d; color:#8b949e; cursor:not-allowed; }
+  .item.owned{ opacity:.55; }
+  #shopFoot{ margin-top:10px; font-size:12px; opacity:.7; text-align:center; }
+  /* Zentrale Meldung */
+  #over{ position:absolute; inset:0; display:none; flex-direction:column;
+         align-items:center; justify-content:center; background:rgba(6,9,15,.8);
+         border-radius:8px; text-align:center; }
+  #over h2{ font-size:30px; margin:0 0 8px; color:var(--red); text-shadow:2px 2px #000; }
+  #over p{ margin:2px 0; font-size:15px; }
+  #over .hint{ margin-top:14px; opacity:.8; font-size:13px; }
+</style>
+</head>
+<body>
+  <h1>⛏ LEVIS MÜNZEN-MINE 🪙</h1>
+  <p id="legend">
+    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> bewegen &nbsp;•&nbsp;
+    <kbd>Q</kbd><kbd>E</kbd> Kamera drehen &nbsp;•&nbsp;
+    <kbd>Leertaste</kbd> schießen &nbsp;•&nbsp;
+    <kbd>F</kbd> abbauen (halten) &nbsp;•&nbsp;
+    <kbd>B</kbd> Werkstatt &nbsp;•&nbsp;
+    <kbd>R</kbd> neu
+  </p>
+  <div id="wrap">
+    <canvas id="game" width="900" height="560"></canvas>
+    <div id="shop">
+      <div id="shopBox">
+        <h2>🛠 Werkstatt</h2>
+        <p class="sub">Löse deine Münzen für bessere Werkzeuge, Waffen und Verteidigung ein.</p>
+        <div id="shopItems"></div>
+        <div id="shopFoot"><kbd>1</kbd>–<kbd>7</kbd> kaufen &nbsp;•&nbsp; <kbd>B</kbd> / <kbd>Esc</kbd> schließen</div>
+      </div>
+    </div>
+    <div id="over">
+      <h2 id="overTitle">GAME OVER</h2>
+      <p id="overLine1"></p>
+      <p id="overLine2"></p>
+      <p class="hint"><kbd>R</kbd> = neu starten</p>
+    </div>
+  </div>
+
+<script>
+"use strict";
+(() => {
+/* ================= Grund-Setup ================= */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const HALF_W = W/2, HALF_H = H/2;
+const FOCAL = (H/2) / Math.tan((60*Math.PI/180)/2);   // Brennweite aus 60° FOV
+const NEAR = 0.15;
+const MAP = 30;                                        // halbe Feldgröße
+const LIGHT = norm3([-0.4, 1.0, -0.35]);              // Sonnenrichtung
+
+/* ================= Sound ================= */
+let actx = null;
+function beep(freq, dur, type="square", vol=0.06){
+  try{
+    if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+    const o=actx.createOscillator(), g=actx.createGain();
+    o.type=type; o.frequency.value=freq; g.gain.value=vol;
+    o.connect(g); g.connect(actx.destination); o.start();
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime+dur);
+    o.stop(actx.currentTime+dur);
+  }catch(e){}
+}
+const sfx = {
+  coin:  ()=>{ beep(988,0.06); setTimeout(()=>beep(1319,0.1),60); },
+  mine:  ()=>beep(220+Math.random()*40,0.05,"square",0.05),
+  shoot: ()=>beep(680,0.05,"square",0.04),
+  enemyHit:()=>beep(320,0.05,"sawtooth",0.05),
+  enemyDie:()=>beep(140,0.14,"sawtooth",0.08),
+  baseHit:()=>beep(90,0.12,"sawtooth",0.09),
+  buy:   ()=>{ beep(660,0.06); setTimeout(()=>beep(880,0.1),70); },
+  wave:  ()=>[300,300,400].forEach((f,i)=>setTimeout(()=>beep(f,0.14,"square",0.06),i*130)),
+  over:  ()=>[400,300,220,150].forEach((f,i)=>setTimeout(()=>beep(f,0.22,"sawtooth",0.09),i*160)),
+};
+
+/* ================= Vektor-Helfer ================= */
+function norm3(v){ const l=Math.hypot(v[0],v[1],v[2])||1; return [v[0]/l,v[1]/l,v[2]/l]; }
+function cross(a,b){ return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }
+
+/* ================= Kamera / Projektion ================= */
+let camYaw = 0;
+const camDist = 11, camHeight = 9.5;
+let eye=[0,0,0], fwd=[0,0,1], right=[1,0,0], up=[0,1,0];
+
+function updateCamera(){
+  eye = [ P.x - Math.sin(camYaw)*camDist, camHeight, P.z - Math.cos(camYaw)*camDist ];
+  const target = [P.x, 1.4, P.z];
+  fwd = norm3([target[0]-eye[0], target[1]-eye[1], target[2]-eye[2]]);
+  right = norm3(cross([0,1,0], fwd));
+  up = cross(fwd, right);
+}
+function project(p){
+  const rx=p[0]-eye[0], ry=p[1]-eye[1], rz=p[2]-eye[2];
+  const cx = rx*right[0]+ry*right[1]+rz*right[2];
+  const cy = rx*up[0]+ry*up[1]+rz*up[2];
+  const cz = rx*fwd[0]+ry*fwd[1]+rz*fwd[2];
+  if(cz < NEAR) return {behind:true};
+  return { x: HALF_W + cx/cz*FOCAL, y: HALF_H - cy/cz*FOCAL, z: cz, behind:false };
+}
+function shade(rgb, n){
+  const b = 0.5 + 0.5*Math.max(0, n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]);
+  return "rgb("+((rgb[0]*b)|0)+","+((rgb[1]*b)|0)+","+((rgb[2]*b)|0)+")";
+}
+
+/* ================= Mesh-Renderer =================
+   Drei Ebenen (Maler-Algorithmus je Ebene): Boden → Schatten → Objekte. */
+const DEG = Math.PI/180;
+let gFaces=[], dFaces=[], oFaces=[];
+let PALETTE = {};                                  // wird aus SCENE-Spec gefüllt
+
+function faceNormal(a,b,c){
+  return norm3(cross([b[0]-a[0],b[1]-a[1],b[2]-a[2]], [c[0]-a[0],c[1]-a[1],c[2]-a[2]]));
+}
+// Ein Face (Weltkoordinaten) einreihen. Normale wird automatisch nach aussen orientiert
+// (relativ zum Form-Zentrum), dann Backface-Cull + Nah-Clip + Flat-Shading.
+function emitFace(list, wv, idx, rgb, center, flatColor, bias){
+  let cx=0,cy=0,cz=0; const m=idx.length;
+  for(const k of idx){ cx+=wv[k][0]; cy+=wv[k][1]; cz+=wv[k][2]; }
+  cx/=m; cy/=m; cz/=m;
+  let n=faceNormal(wv[idx[0]],wv[idx[1]],wv[idx[2]]);
+  if(n[0]*(cx-center[0])+n[1]*(cy-center[1])+n[2]*(cz-center[2]) < 0){ n=[-n[0],-n[1],-n[2]]; }
+  if(n[0]*(eye[0]-cx)+n[1]*(eye[1]-cy)+n[2]*(eye[2]-cz) <= 0) return;   // Rückseite
+  let pts=[], sum=0;
+  for(const k of idx){ const pr=project(wv[k]); if(pr.behind) return; pts.push(pr.x,pr.y); sum+=pr.z; }
+  list.push({ depth:sum/m + (bias||0), pts, color: flatColor || shade(rgb,n) });
+}
+
+const BOX_FACES=[[0,1,2,3],[4,5,6,7],[0,1,5,4],[3,2,6,7],[1,2,6,5],[0,3,7,4]];
+function boxWorld(cx,cy,cz,hx,hy,hz,yaw){
+  const c=Math.cos(yaw||0), s=Math.sin(yaw||0);
+  const L=[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],
+           [-hx,hy,-hz],[hx,hy,-hz],[hx,hy,hz],[-hx,hy,hz]];
+  return L.map(p=>{ const x=p[0]*c+p[2]*s, z=-p[0]*s+p[2]*c; return [cx+x, cy+p[1], cz+z]; });
+}
+function pushBox(cx,cy,cz,hx,hy,hz,rgb,yaw){
+  const w=boxWorld(cx,cy,cz,hx,hy,hz,yaw);
+  for(const f of BOX_FACES) emitFace(oFaces, w, f, rgb, [cx,cy,cz]);
+}
+/* Flache Bodenkachel (Oberseite) → Boden-Ebene */
+function pushTile(cx,cz, s, rgb){
+  const c=[[cx-s,0,cz-s],[cx+s,0,cz-s],[cx+s,0,cz+s],[cx-s,0,cz+s]];
+  let pts=[], sum=0;
+  for(const p of c){ const pr=project(p); if(pr.behind) return; pts.push(pr.x,pr.y); sum+=pr.z; }
+  gFaces.push({depth:sum/4, pts, color:shade(rgb,[0,1,0])});
+}
+/* Weicher Schlagschatten (Achteck am Boden) → Schatten-Ebene */
+function pushShadow(wx,wz, r){
+  let pts=[], sum=0;
+  for(let k=0;k<8;k++){ const a=k/8*Math.PI*2;
+    const pr=project([wx+Math.cos(a)*r, 0.03, wz+Math.sin(a)*r]);
+    if(pr.behind) return; pts.push(pr.x,pr.y); sum+=pr.z; }
+  dFaces.push({depth:sum/8, pts, color:"rgba(0,0,0,0.22)"});
+}
+
+/* ---- Formen (lokaler Raum, Zentrum im Ursprung) ---- */
+function shapeMesh(shape, s){
+  const hx=s[0],hy=s[1],hz=s[2];
+  if(shape==="pyramid") return {
+    verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],[0,hy,0]],
+    faces:[[0,1,2,3],[0,1,4],[1,2,4],[2,3,4],[3,0,4]] };
+  if(shape==="prism") return {
+    verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],[-hx,hy,0],[hx,hy,0]],
+    faces:[[0,1,2,3],[0,1,5,4],[2,3,4,5],[0,3,4],[1,2,5]] };
+  return { // box / plate
+    verts:[[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],
+           [-hx,hy,-hz],[hx,hy,-hz],[hx,hy,hz],[-hx,hy,hz]], faces:BOX_FACES };
+}
+function resolveColor(c){
+  if(Array.isArray(c)) return c;
+  if(PALETTE[c]) c=PALETTE[c];
+  const p=(""+c).split(",").map(Number);
+  return (p.length===3 && p.every(v=>isFinite(v))) ? p : [200,200,200];
+}
+/* Gelenk → Rotation eines Körperteils um die Lauf-/Schlag-Animation */
+function jointTransform(part, anim){
+  const j=part.joint;
+  if(!j || j==="none") return null;
+  if(j==="head") return {bob:anim.headBob, pivotY:0, ang:0};
+  let ang=0;
+  if(j==="legL") ang=anim.swing;
+  else if(j==="legR") ang=-anim.swing;
+  else if(j==="armL") ang=-anim.swing;
+  else if(j==="armR"||j==="tool") ang=anim.armR;
+  return {ang, pivotY: part.offset[1]+part.size[1], bob:0};
+}
+/* Ein ganzes Modell aus Teilen zeichnen (mit Blickrichtung, Skalierung, Animation, Tönung) */
+function drawModel(model, wx,wy,wz, facing, scale, anim, opts){
+  opts=opts||{};
+  const cF=Math.cos(facing), sF=Math.sin(facing);
+  const toWorld=(x,y,z)=>{ x*=scale; y*=scale; z*=scale;
+    return [wx + x*cF + z*sF, wy + y, wz - x*sF + z*cF]; };
+  for(const part of model.parts){
+    const g=shapeMesh(part.shape, part.size);
+    const jt=jointTransform(part, anim);
+    const py=part.yaw?part.yaw*DEG:0, pc=Math.cos(py), ps=Math.sin(py);
+    const bend=(x,y,z)=>{
+      if(py){ const nx=x*pc+z*ps, nz=-x*ps+z*pc; x=nx; z=nz; }
+      x+=part.offset[0]; y+=part.offset[1]; z+=part.offset[2];
+      if(jt){ y+=jt.bob;
+        if(jt.ang){ const dy=y-jt.pivotY, dz=z, c=Math.cos(jt.ang), s=Math.sin(jt.ang);
+          y=jt.pivotY + dy*c - dz*s; z=dy*s + dz*c; } }
+      return toWorld(x,y,z);
+    };
+    const wv=g.verts.map(v=>bend(v[0],v[1],v[2]));
+    const wc=bend(0,0,0);                               // Weltzentrum des Teils
+    let rgb=resolveColor(part.color);
+    if(opts.tint) rgb=opts.tint(rgb, part);
+    for(const f of g.faces) emitFace(oFaces, wv, f, rgb, wc);
+  }
+}
+
+/* ---- Animations-Presets ---- */
+const IDLE={swing:0, armR:0, headBob:0};
+function playerAnim(){
+  const wa=P.walkAmt||0, ph=P.animPhase||0;
+  let armR=-Math.sin(ph)*0.5*wa;
+  if(P.mineT>0)      armR=-1.25*Math.abs(Math.sin(P.mineClock||0));   // Hack-Bewegung
+  else if(P.aimT>0)  armR=-1.45;                                      // Ziel-Pose
+  return { swing:Math.sin(ph)*0.55*wa, armR, headBob:Math.sin(ph*2)*0.03*wa + Math.sin(P.breath||0)*0.02 };
+}
+function enemyAnim(e){
+  const ph=e.animPhase||0, wa=(e.walkAmt!==undefined)?e.walkAmt:1;
+  return { swing:Math.sin(ph)*0.5*wa, armR:-Math.sin(ph)*0.5*wa, headBob:Math.sin(ph*2)*0.03*wa };
+}
+
+/* ================= Farbpalette (aus dem Design-Panel) ================= */
+PALETTE = {
+  helmet:"255,196,0", helmetShade:"214,150,0", lamp:"255,247,214", lampRim:"120,120,130",
+  skin:"247,196,150", skinShade:"214,158,112", cheek:"244,140,120", eyeWhite:"245,245,250",
+  eyeDark:"34,34,48", smile:"150,70,60", hair:"92,58,38", suit:"42,120,220", suitDark:"30,88,168",
+  strap:"255,196,0", belt:"60,44,32", buckle:"255,210,70", glove:"225,72,60", gloveDark:"186,52,42",
+  boot:"58,44,34", bootSole:"36,28,22", pack:"70,80,96", packStrap:"48,56,68", handleWood:"150,96,52",
+  pickHead:"176,186,200", pickHeadDark:"128,138,154", goblinSkin:"108,176,72", goblinSkinDark:"82,140,54",
+  goblinBelly:"150,200,120", goblinEye:"255,86,64", goblinTooth:"246,240,220", goblinRag:"120,60,90",
+  goblinRagDark:"92,44,70", goblinBoot:"52,40,54", clubWood:"120,78,44", clubDark:"92,58,32",
+  lagerWall:"196,120,72", lagerWallDark:"158,92,52", lagerRoof:"70,86,150", lagerRoofDark:"52,64,120",
+  lagerDoor:"96,64,40", lagerWood:"120,80,48", lagerLamp:"255,214,90", flag:"63,185,80",
+  stone:"120,128,140", stoneDark:"92,100,112", metal:"168,176,190", metalDark:"120,128,142",
+  barrel:"40,110,60", muzzle:"70,76,86", turretGlow:"120,214,255", scrap:"150,158,172",
+  scrapDark:"112,120,134", scrapRust:"176,110,66", erzRock:"96,104,120", erzRockDark:"72,80,96",
+  crystal:"120,214,255", crystalDeep:"70,150,235", crystalTip:"200,240,255", coinGold:"255,205,60",
+  coinGoldDark:"214,160,30", coinShine:"255,236,150", rockGrey:"116,120,128", rockGreyDark:"88,92,100",
+  wood:"132,90,54", leaf:"70,160,80", leafDark:"52,128,62", flagPole:"150,150,160",
+};
+
+/* ================= Modelle (Teile: offset=Zentrum, size=Halbmasse, joint=Gelenk) ================= */
+const MODELS = {
+  character: { name:"Levi der Minen-Held", parts:[
+    {name:"bootL", shape:"box", offset:[-0.24,0.13,0.04], size:[0.19,0.13,0.24], color:"boot", joint:"legL"},
+    {name:"bootL_sole", shape:"plate", offset:[-0.24,0.03,0.06], size:[0.2,0.04,0.26], color:"bootSole", joint:"legL"},
+    {name:"bootR", shape:"box", offset:[0.24,0.13,0.04], size:[0.19,0.13,0.24], color:"boot", joint:"legR"},
+    {name:"bootR_sole", shape:"plate", offset:[0.24,0.03,0.06], size:[0.2,0.04,0.26], color:"bootSole", joint:"legR"},
+    {name:"legL", shape:"box", offset:[-0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legL"},
+    {name:"legR", shape:"box", offset:[0.24,0.5,0], size:[0.17,0.28,0.18], color:"suitDark", joint:"legR"},
+    {name:"torso", shape:"box", offset:[0,1.02,0], size:[0.42,0.36,0.28], color:"suit"},
+    {name:"belly_panel", shape:"plate", offset:[0,0.98,0.28], size:[0.28,0.24,0.02], color:"suitDark"},
+    {name:"belt", shape:"box", offset:[0,0.72,0], size:[0.44,0.09,0.3], color:"belt"},
+    {name:"buckle", shape:"plate", offset:[0,0.72,0.3], size:[0.1,0.09,0.03], color:"buckle"},
+    {name:"strapL", shape:"plate", offset:[-0.2,1.12,0.28], size:[0.09,0.32,0.02], color:"strap"},
+    {name:"strapR", shape:"plate", offset:[0.2,1.12,0.28], size:[0.09,0.32,0.02], color:"strap"},
+    {name:"backpack", shape:"box", offset:[0,1.08,-0.34], size:[0.32,0.3,0.14], color:"pack"},
+    {name:"backpack_flap", shape:"plate", offset:[0,1.28,-0.42], size:[0.3,0.1,0.04], color:"packStrap"},
+    {name:"armL", shape:"box", offset:[-0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armL"},
+    {name:"gloveL", shape:"box", offset:[-0.56,0.66,0.02], size:[0.16,0.14,0.18], color:"glove", joint:"armL"},
+    {name:"armR", shape:"box", offset:[0.56,1.02,0], size:[0.14,0.32,0.16], color:"suit", joint:"armR"},
+    {name:"gloveR", shape:"box", offset:[0.56,0.66,0.02], size:[0.16,0.14,0.18], color:"glove", joint:"armR"},
+    {name:"neck", shape:"box", offset:[0,1.44,0], size:[0.16,0.08,0.16], color:"skinShade", joint:"head"},
+    {name:"head", shape:"box", offset:[0,1.78,0], size:[0.36,0.32,0.34], color:"skin", joint:"head"},
+    {name:"cheekL", shape:"plate", offset:[-0.24,1.66,0.34], size:[0.08,0.06,0.02], color:"cheek", joint:"head"},
+    {name:"cheekR", shape:"plate", offset:[0.24,1.66,0.34], size:[0.08,0.06,0.02], color:"cheek", joint:"head"},
+    {name:"eyeL", shape:"plate", offset:[-0.14,1.84,0.35], size:[0.09,0.11,0.02], color:"eyeWhite", joint:"head"},
+    {name:"eyeR", shape:"plate", offset:[0.14,1.84,0.35], size:[0.09,0.11,0.02], color:"eyeWhite", joint:"head"},
+    {name:"pupilL", shape:"plate", offset:[-0.12,1.84,0.37], size:[0.045,0.06,0.02], color:"eyeDark", joint:"head"},
+    {name:"pupilR", shape:"plate", offset:[0.16,1.84,0.37], size:[0.045,0.06,0.02], color:"eyeDark", joint:"head"},
+    {name:"smile", shape:"plate", offset:[0,1.62,0.35], size:[0.11,0.03,0.02], color:"smile", joint:"head"},
+    {name:"hardhat", shape:"box", offset:[0,2.14,0], size:[0.4,0.14,0.38], color:"helmet", joint:"head"},
+    {name:"hardhat_ridge", shape:"box", offset:[0,2.28,0], size:[0.1,0.06,0.38], color:"helmetShade", joint:"head"},
+    {name:"hardhat_brim", shape:"plate", offset:[0,2.04,0.34], size:[0.42,0.05,0.12], color:"helmetShade", joint:"head"},
+    {name:"headlamp", shape:"box", offset:[0,2.12,0.4], size:[0.1,0.09,0.06], color:"lampRim", joint:"head"},
+    {name:"headlamp_glass", shape:"plate", offset:[0,2.12,0.47], size:[0.07,0.07,0.02], color:"lamp", joint:"head"},
+    {name:"pick_handle", shape:"box", offset:[0.56,0.5,0.34], size:[0.05,0.44,0.05], color:"handleWood", joint:"tool"},
+    {name:"pick_head", shape:"box", offset:[0.56,0.96,0.34], size:[0.36,0.08,0.08], color:"pickHead", joint:"tool"},
+    {name:"pick_tipL", shape:"pyramid", offset:[0.16,0.96,0.34], size:[0.1,0.08,0.1], color:"pickHeadDark", joint:"tool", yaw:90},
+    {name:"pick_tipR", shape:"pyramid", offset:[0.96,0.96,0.34], size:[0.1,0.08,0.1], color:"pickHeadDark", joint:"tool", yaw:270},
+  ]},
+  enemy: { name:"Grummel-Kobold", parts:[
+    {name:"footL", shape:"box", offset:[-0.24,0.1,0.02], size:[0.18,0.1,0.22], color:"goblinBoot", joint:"legL"},
+    {name:"footR", shape:"box", offset:[0.24,0.1,0.02], size:[0.18,0.1,0.22], color:"goblinBoot", joint:"legR"},
+    {name:"legL", shape:"box", offset:[-0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legL"},
+    {name:"legR", shape:"box", offset:[0.24,0.36,0], size:[0.16,0.2,0.17], color:"goblinSkinDark", joint:"legR"},
+    {name:"belly", shape:"box", offset:[0,0.78,0.02], size:[0.44,0.32,0.32], color:"goblinSkin"},
+    {name:"belly_patch", shape:"plate", offset:[0,0.72,0.34], size:[0.28,0.22,0.02], color:"goblinBelly"},
+    {name:"rag", shape:"box", offset:[0,0.5,0], size:[0.46,0.16,0.34], color:"goblinRag"},
+    {name:"rag_tornL", shape:"prism", offset:[-0.3,0.32,0], size:[0.14,0.14,0.3], color:"goblinRagDark", yaw:180},
+    {name:"rag_tornR", shape:"prism", offset:[0.3,0.32,0], size:[0.14,0.14,0.3], color:"goblinRagDark", yaw:180},
+    {name:"armL", shape:"box", offset:[-0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armL"},
+    {name:"fistL", shape:"box", offset:[-0.56,0.52,0.02], size:[0.16,0.13,0.17], color:"goblinSkinDark", joint:"armL"},
+    {name:"armR", shape:"box", offset:[0.56,0.82,0], size:[0.14,0.26,0.15], color:"goblinSkin", joint:"armR"},
+    {name:"fistR", shape:"box", offset:[0.56,0.52,0.02], size:[0.16,0.13,0.17], color:"goblinSkinDark", joint:"armR"},
+    {name:"head", shape:"box", offset:[0,1.28,0.02], size:[0.36,0.3,0.32], color:"goblinSkin", joint:"head"},
+    {name:"earL", shape:"pyramid", offset:[-0.44,1.34,0], size:[0.1,0.16,0.1], color:"goblinSkinDark", joint:"head", yaw:270},
+    {name:"earR", shape:"pyramid", offset:[0.44,1.34,0], size:[0.1,0.16,0.1], color:"goblinSkinDark", joint:"head", yaw:90},
+    {name:"brow", shape:"plate", offset:[0,1.4,0.33], size:[0.32,0.06,0.03], color:"goblinSkinDark", joint:"head"},
+    {name:"eyeL", shape:"plate", offset:[-0.15,1.3,0.33], size:[0.08,0.06,0.02], color:"goblinEye", joint:"head"},
+    {name:"eyeR", shape:"plate", offset:[0.15,1.3,0.33], size:[0.08,0.06,0.02], color:"goblinEye", joint:"head"},
+    {name:"mouth", shape:"box", offset:[0,1.12,0.32], size:[0.22,0.06,0.03], color:"goblinRagDark", joint:"head"},
+    {name:"fangL", shape:"pyramid", offset:[-0.1,1.19,0.34], size:[0.05,0.09,0.05], color:"goblinTooth", joint:"head", yaw:180},
+    {name:"fangR", shape:"pyramid", offset:[0.1,1.19,0.34], size:[0.05,0.09,0.05], color:"goblinTooth", joint:"head", yaw:180},
+    {name:"club_handle", shape:"box", offset:[0.56,0.66,0.3], size:[0.05,0.34,0.05], color:"clubWood", joint:"tool"},
+    {name:"club_head", shape:"box", offset:[0.56,1.06,0.3], size:[0.16,0.16,0.16], color:"clubDark", joint:"tool"},
+    {name:"club_spike", shape:"pyramid", offset:[0.56,1.06,0.48], size:[0.06,0.06,0.08], color:"goblinTooth", joint:"tool"},
+  ]},
+  lager: { name:"Levis Lager", parts:[
+    {name:"foundation", shape:"box", offset:[0,0.2,0], size:[2.3,0.2,2.3], color:"stoneDark"},
+    {name:"walls", shape:"box", offset:[0,1.3,0], size:[2.1,1.1,2.1], color:"lagerWall"},
+    {name:"wall_trimF", shape:"plate", offset:[0,1.9,2.11], size:[2.1,0.14,0.02], color:"lagerWallDark"},
+    {name:"door", shape:"box", offset:[0,0.95,2.1], size:[0.5,0.75,0.06], color:"lagerDoor"},
+    {name:"door_knob", shape:"plate", offset:[0.28,0.95,2.16], size:[0.06,0.06,0.02], color:"buckle"},
+    {name:"windowL", shape:"plate", offset:[-1.2,1.5,2.11], size:[0.36,0.36,0.02], color:"crystal"},
+    {name:"windowR", shape:"plate", offset:[1.2,1.5,2.11], size:[0.36,0.36,0.02], color:"crystal"},
+    {name:"postFL", shape:"box", offset:[-2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postFR", shape:"box", offset:[2.05,1.3,2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postBL", shape:"box", offset:[-2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"postBR", shape:"box", offset:[2.05,1.3,-2.05], size:[0.14,1.2,0.14], color:"lagerWood"},
+    {name:"roof", shape:"prism", offset:[0,2.9,0], size:[2.3,0.9,2.3], color:"lagerRoof"},
+    {name:"roof_ridge", shape:"box", offset:[0,3.78,0], size:[0.1,0.08,2.3], color:"lagerRoofDark"},
+    {name:"lantern", shape:"box", offset:[0,2,2.2], size:[0.12,0.16,0.1], color:"lagerLamp"},
+    {name:"mast", shape:"box", offset:[0,4.4,0], size:[0.08,0.7,0.08], color:"flagPole"},
+    {name:"flag", shape:"plate", offset:[0.4,4.8,0], size:[0.4,0.28,0.02], color:"flag"},
+  ]},
+  turret: { name:"Wach-Turm", parts:[
+    {name:"base", shape:"box", offset:[0,0.3,0], size:[0.6,0.3,0.6], color:"stone"},
+    {name:"base_trim", shape:"plate", offset:[0,0.58,0], size:[0.64,0.05,0.64], color:"stoneDark"},
+    {name:"pillar", shape:"box", offset:[0,0.82,0], size:[0.34,0.3,0.34], color:"metalDark"},
+    {name:"head", shape:"box", offset:[0,1.22,0], size:[0.42,0.28,0.4], color:"metal", joint:"head"},
+    {name:"drum", shape:"box", offset:[-0.4,1.28,-0.06], size:[0.14,0.2,0.2], color:"metalDark", joint:"head"},
+    {name:"eye", shape:"plate", offset:[0,1.3,0.41], size:[0.1,0.08,0.02], color:"turretGlow", joint:"head"},
+    {name:"barrel", shape:"box", offset:[0,1.16,0.62], size:[0.12,0.12,0.5], color:"muzzle", joint:"head"},
+    {name:"muzzle_tip", shape:"box", offset:[0,1.16,1.06], size:[0.15,0.15,0.08], color:"buckle", joint:"head"},
+  ]},
+  schrott: { name:"Schrott-Haufen", parts:[
+    {name:"crate", shape:"box", offset:[0,0.34,0], size:[0.5,0.34,0.5], color:"scrap"},
+    {name:"crate_dent", shape:"plate", offset:[0,0.44,0.51], size:[0.3,0.18,0.02], color:"scrapDark"},
+    {name:"plate_bent", shape:"prism", offset:[0.34,0.2,0.28], size:[0.28,0.2,0.24], color:"scrapDark", yaw:40},
+    {name:"pipe", shape:"box", offset:[-0.32,0.28,-0.18], size:[0.09,0.28,0.09], color:"scrapRust", yaw:18},
+    {name:"pipe_bend", shape:"box", offset:[-0.32,0.5,-0.02], size:[0.09,0.09,0.24], color:"scrapRust"},
+    {name:"boltA", shape:"box", offset:[0.18,0.74,-0.12], size:[0.12,0.12,0.12], color:"scrap", yaw:30},
+    {name:"boltSpike", shape:"pyramid", offset:[0.18,0.94,-0.12], size:[0.1,0.14,0.1], color:"scrapDark"},
+  ]},
+  erz: { name:"Erz-Ader", parts:[
+    {name:"rock", shape:"box", offset:[0,0.36,0], size:[0.52,0.36,0.52], color:"erzRock"},
+    {name:"rock_edge", shape:"prism", offset:[0.3,0.22,0.3], size:[0.26,0.24,0.26], color:"erzRockDark", yaw:45},
+    {name:"rock_edge2", shape:"prism", offset:[-0.3,0.2,-0.28], size:[0.24,0.2,0.24], color:"erzRockDark", yaw:225},
+    {name:"crystalBig", shape:"pyramid", offset:[0,0.98,0.06], size:[0.2,0.5,0.2], color:"crystal"},
+    {name:"crystalBig_base", shape:"box", offset:[0,0.72,0.06], size:[0.16,0.16,0.16], color:"crystalDeep"},
+    {name:"crystalL", shape:"pyramid", offset:[-0.34,0.78,0.2], size:[0.12,0.34,0.12], color:"crystalDeep", yaw:20},
+    {name:"crystalR", shape:"pyramid", offset:[0.34,0.72,-0.18], size:[0.13,0.3,0.13], color:"crystal", yaw:300},
+    {name:"crystalTip", shape:"pyramid", offset:[0,1.5,0.06], size:[0.06,0.14,0.06], color:"crystalTip"},
+  ]},
+  coin: { name:"Münze", parts:[
+    {name:"disc", shape:"box", offset:[0,0.3,0], size:[0.3,0.3,0.06], color:"coinGold"},
+    {name:"rimTop", shape:"plate", offset:[0,0.6,0], size:[0.3,0.03,0.07], color:"coinGoldDark"},
+    {name:"rimBot", shape:"plate", offset:[0,0,0], size:[0.3,0.03,0.07], color:"coinGoldDark"},
+    {name:"shine", shape:"plate", offset:[-0.1,0.36,0.07], size:[0.06,0.14,0.02], color:"coinShine"},
+    {name:"star", shape:"plate", offset:[0.04,0.3,0.07], size:[0.1,0.1,0.02], color:"coinGoldDark", yaw:45},
+  ]},
+};
+
+/* ================= Deko-Requisiten & Platzierung ================= */
+const PROPS = {
+  rock: { name:"Felsbrocken", parts:[
+    {name:"rockA", shape:"box", offset:[0,0.3,0], size:[0.5,0.3,0.46], color:"rockGrey", yaw:12},
+    {name:"rockB", shape:"prism", offset:[0.28,0.2,0.2], size:[0.28,0.22,0.26], color:"rockGreyDark", yaw:30},
+    {name:"rockC", shape:"box", offset:[-0.22,0.5,-0.08], size:[0.18,0.16,0.18], color:"rockGrey", yaw:24},
+  ]},
+  tree: { name:"Baum", parts:[
+    {name:"trunk", shape:"box", offset:[0,0.5,0], size:[0.16,0.5,0.16], color:"wood"},
+    {name:"canopyA", shape:"box", offset:[0,1.2,0], size:[0.6,0.4,0.6], color:"leaf"},
+    {name:"canopyB", shape:"box", offset:[0,1.72,0], size:[0.4,0.3,0.4], color:"leafDark"},
+    {name:"canopyTip", shape:"pyramid", offset:[0,2.16,0], size:[0.3,0.34,0.3], color:"leaf"},
+  ]},
+  barrel: { name:"Fass", parts:[
+    {name:"body", shape:"box", offset:[0,0.42,0], size:[0.3,0.42,0.3], color:"barrel"},
+    {name:"bandTop", shape:"plate", offset:[0,0.72,0], size:[0.32,0.05,0.32], color:"metalDark"},
+    {name:"bandMid", shape:"plate", offset:[0,0.42,0], size:[0.32,0.05,0.32], color:"metalDark"},
+    {name:"lid", shape:"box", offset:[0,0.86,0], size:[0.28,0.05,0.28], color:"metal"},
+  ]},
+  fence: { name:"Zaun", parts:[
+    {name:"postL", shape:"box", offset:[-0.4,0.28,0], size:[0.06,0.28,0.06], color:"lagerWood"},
+    {name:"postR", shape:"box", offset:[0.4,0.28,0], size:[0.06,0.28,0.06], color:"lagerWood"},
+    {name:"railTop", shape:"box", offset:[0,0.42,0], size:[0.44,0.05,0.05], color:"wood"},
+    {name:"railBot", shape:"box", offset:[0,0.24,0], size:[0.44,0.05,0.05], color:"wood"},
+  ]},
+};
+const PROP_PLACE = [
+  {m:"tree",x:-23,z:-18,y:20,s:1.2},{m:"tree",x:24,z:-21,y:110,s:1.0},{m:"tree",x:-26,z:12,y:250,s:1.3},
+  {m:"tree",x:21,z:23,y:60,s:1.1},{m:"tree",x:-13,z:27,y:300,s:1.0},{m:"tree",x:28,z:5,y:150,s:1.2},
+  {m:"rock",x:-18,z:-25,y:40,s:1.3},{m:"rock",x:16,z:-27,y:120,s:1.1},{m:"rock",x:-28,z:-6,y:210,s:1.4},
+  {m:"rock",x:27,z:-9,y:330,s:1.0},{m:"rock",x:-9,z:-28,y:80,s:1.2},{m:"rock",x:23,z:15,y:160,s:1.1},
+  {m:"barrel",x:-5.5,z:6.5,y:0,s:1.0},{m:"barrel",x:5.5,z:6.5,y:0,s:1.0},
+  {m:"fence",x:-6.5,z:5.2,y:20,s:1.0},{m:"fence",x:6.5,z:5.2,y:-20,s:1.0},
+];
+const SCENE = { skyTop:"58,120,200", skyHorizon:"150,200,240",
+  tileA:"84,118,72", tileB:"74,106,64", tileEdge:"40,54,36" };
+
+/* ================= Spielzustand ================= */
+let P, base, turretSlots, nodes, enemies, pickups, shots, floaties;
+let coins, wave, phase, phaseTimer, spawnQueue, spawnTimer, running;
+let camKeyCooldown;
+
+const TOOLS = [
+  {name:"Holz-Spitzhacke",   yield:2, speed:0.55},
+  {name:"Eisen-Spitzhacke",  yield:4, speed:0.40},
+  {name:"Diamant-Spitzhacke",yield:7, speed:0.28},
+];
+const WEAPONS = [
+  {name:"Schleuder", dmg:6,  rate:0.45, pspeed:26, rgb:[180,180,190]},
+  {name:"Bogen",     dmg:12, rate:0.42, pspeed:34, rgb:[120,220,120]},
+  {name:"Blaster",   dmg:22, rate:0.20, pspeed:46, rgb:[120,200,255]},
+];
+
+const SHOP = [
+  {id:"tool1", cat:"Werkzeug", name:"Eisen-Spitzhacke",  desc:"Mehr Münzen pro Schlag, schnelleres Abbauen", cost:30,
+   has:()=>P.tool>=1, buy:()=>{ P.tool=Math.max(P.tool,1); }},
+  {id:"tool2", cat:"Werkzeug", name:"Diamant-Spitzhacke", desc:"Bestes Werkzeug: viele Münzen, sehr schnell", cost:90,
+   has:()=>P.tool>=2, need:()=>P.tool>=1, buy:()=>{ P.tool=2; }},
+  {id:"wpn1",  cat:"Waffe",    name:"Bogen",  desc:"Stärkere Schüsse gegen Angreifer", cost:40,
+   has:()=>P.weapon>=1, buy:()=>{ P.weapon=Math.max(P.weapon,1); }},
+  {id:"wpn2",  cat:"Waffe",    name:"Blaster", desc:"Schnellfeuer, hoher Schaden", cost:120,
+   has:()=>P.weapon>=2, need:()=>P.weapon>=1, buy:()=>{ P.weapon=2; }},
+  {id:"turret",cat:"Bau",      name:"Schutzturm", desc:"Schießt automatisch auf Angreifer (max 4)", cost:60,
+   has:()=>turretSlots.every(t=>t.built), buy:()=>{ const s=turretSlots.find(t=>!t.built); if(s) s.built=true; }},
+  {id:"repair",cat:"Bau",      name:"Basis reparieren", desc:"+60 HP für dein Lager", cost:25,
+   buy:()=>{ base.hp=Math.min(base.maxHp, base.hp+60); }},
+  {id:"heal",  cat:"Bau",      name:"Heiltrank", desc:"+40 HP für dich", cost:15,
+   buy:()=>{ P.hp=Math.min(P.maxHp, P.hp+40); }},
+];
+
+function reset(){
+  P = { x:0, z:8, hp:100, maxHp:100, tool:0, weapon:0, dir:Math.PI, fireCd:0, mineCd:0, mineFx:0, hurt:0,
+        animPhase:0, walkAmt:0, breath:0, mineT:0, mineClock:0, aimT:0 };
+  base = { x:0, z:0, hp:300, maxHp:300, hit:0 };
+  turretSlots = [
+    {x:-7,z:-7,built:false,cd:0}, {x:7,z:-7,built:false,cd:0},
+    {x:-7,z:7,built:false,cd:0},  {x:7,z:7,built:false,cd:0},
+  ];
+  nodes = []; for(let i=0;i<8;i++) nodes.push(makeNode());
+  enemies=[]; pickups=[]; shots=[]; floaties=[];
+  coins=20; wave=0; camYaw=0; camKeyCooldown=0;
+  phase="build"; phaseTimer=18; spawnQueue=0; spawnTimer=0;
+  running=true;
+  document.getElementById("over").style.display="none";
+}
+function makeNode(){
+  let x,z,d;
+  do{ x=(Math.random()*2-1)*(MAP-4); z=(Math.random()*2-1)*(MAP-4);
+      d=Math.hypot(x-base.x, z-base.z); } while(d<8);
+  const erz = Math.random()<0.4;
+  return erz
+    ? {x,z,type:"erz",   hp:8, max:8, respawn:0, rgb:[110,150,210]}
+    : {x,z,type:"schrott",hp:5, max:5, respawn:0, rgb:[150,120,90]};
+}
+
+/* ================= Eingabe ================= */
+const keys={};
+addEventListener("keydown", e=>{
+  if(!actx) beep(1,0.001);                       // Audio per Geste freischalten
+  const c=e.code;
+  if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Space"].includes(c)) e.preventDefault();
+  keys[c]=true;
+  if(c==="KeyR"){ reset(); return; }
+  if(c==="KeyB" || c==="Escape"){ toggleShop(); return; }
+  if(shopOpen && c>="Digit1" && c<="Digit7"){ tryBuy(+c.slice(5)-1); }
+}, {passive:false});
+addEventListener("keyup", e=>{ keys[e.code]=false; });
+
+/* ================= Shop ================= */
+let shopOpen=false;
+const shopEl=document.getElementById("shop");
+const shopItemsEl=document.getElementById("shopItems");
+function toggleShop(){ shopOpen=!shopOpen; shopEl.style.display=shopOpen?"flex":"none"; if(shopOpen) renderShop(); }
+function renderShop(){
+  shopItemsEl.innerHTML="";
+  SHOP.forEach((it,i)=>{
+    const owned = it.has && it.has();
+    const locked = it.need && !it.need();
+    const div=document.createElement("div");
+    div.className="item"+(owned?" owned":"");
+    div.innerHTML =
+      '<span class="num">'+(i+1)+'</span>'+
+      '<span class="txt"><b>'+it.name+'</b><small>'+it.cat+' · '+it.desc+'</small></span>'+
+      '<button class="buy">'+(owned?"✓":(it.cost+" 🪙"))+'</button>';
+    const btn=div.querySelector(".buy");
+    btn.disabled = owned || locked || coins<it.cost;
+    if(locked && !owned) btn.textContent="🔒";
+    btn.onclick=()=>tryBuy(i);
+    shopItemsEl.appendChild(div);
+  });
+}
+function tryBuy(i){
+  const it=SHOP[i]; if(!it) return;
+  if(it.has && it.has()) return;
+  if(it.need && !it.need()) return;
+  if(coins<it.cost) return;
+  coins-=it.cost; it.buy(); sfx.buy(); renderShop();
+}
+
+/* ================= Update ================= */
+function update(dt){
+  if(!running || shopOpen) return;
+  P.fireCd-=dt; P.mineCd-=dt; if(P.mineFx>0)P.mineFx-=dt; if(P.hurt>0)P.hurt-=dt;
+  if(P.mineT>0){ P.mineT-=dt; P.mineClock=(P.mineClock||0)+dt*16; }
+  if(P.aimT>0) P.aimT-=dt;
+  P.breath=(P.breath||0)+dt*2.2;
+  if(base.hit>0)base.hit-=dt;
+
+  // Kamera drehen
+  if(keys.KeyQ) camYaw -= 1.7*dt;
+  if(keys.KeyE) camYaw += 1.7*dt;
+
+  // Bewegung relativ zur Kamera
+  const f=[Math.sin(camYaw), Math.cos(camYaw)];
+  const r=[Math.cos(camYaw), -Math.sin(camYaw)];
+  let mx=0,mz=0;
+  if(keys.KeyW||keys.ArrowUp){ mx+=f[0]; mz+=f[1]; }
+  if(keys.KeyS||keys.ArrowDown){ mx-=f[0]; mz-=f[1]; }
+  if(keys.KeyD||keys.ArrowRight){ mx+=r[0]; mz+=r[1]; }
+  if(keys.KeyA||keys.ArrowLeft){ mx-=r[0]; mz-=r[1]; }
+  const ml=Math.hypot(mx,mz);
+  const moving = ml>0;
+  if(moving){
+    mx/=ml; mz/=ml; const sp=7*dt;
+    P.x+=mx*sp; P.z+=mz*sp; P.dir=Math.atan2(mx,mz);
+    P.x=Math.max(-MAP,Math.min(MAP,P.x)); P.z=Math.max(-MAP,Math.min(MAP,P.z));
+  }
+  P.walkAmt=(P.walkAmt||0)+((moving?1:0)-(P.walkAmt||0))*Math.min(1,dt*10);
+  P.animPhase=(P.animPhase||0)+dt*(moving?9.5:0);
+
+  // Abbauen (F halten, in Reichweite eines Knotens)
+  const node = nearestNode();
+  if(node && keys.KeyF) P.dir=Math.atan2(node.x-P.x, node.z-P.z);   // Held blickt zum Knoten
+  if(node && keys.KeyF && P.mineCd<=0){
+    node.hp--; P.mineCd=TOOLS[P.tool].speed; P.mineFx=0.12; P.mineT=Math.max(P.mineT||0,0.3); sfx.mine();
+    const gain = TOOLS[P.tool].yield + (node.type==="erz"?2:0);
+    coins+=gain; addFloaty(node.x,node.z, "+"+gain, "#ffd33d");
+    if(node.hp<=0){ node.respawn=7; }
+  }
+  // Knoten-Respawn
+  for(const n of nodes){ if(n.respawn>0){ n.respawn-=dt; if(n.respawn<=0){ Object.assign(n, makeNode()); } } }
+
+  // Schießen
+  if((keys.Space) && P.fireCd<=0){ fire(); }
+
+  // Türme (Kopf verfolgt nächsten Gegner)
+  for(const t of turretSlots){ if(!t.built)continue; t.cd-=dt;
+    const tg=nearestEnemy(t.x,t.z,13);
+    if(tg) t.face=Math.atan2(tg.x-t.x, tg.z-t.z);
+    if(tg && t.cd<=0){ spawnShot(t.x,t.z, tg, 8, 30, [120,200,255]); t.cd=0.7; } }
+
+  // Schüsse
+  for(const s of shots){
+    s.x+=s.vx*dt; s.z+=s.vz*dt; s.life-=dt;
+    for(const e of enemies){
+      if(Math.hypot(e.x-s.x,e.z-s.z)<0.9){ e.hp-=s.dmg; e.flash=0.1; s.life=0; sfx.enemyHit(); break; }
+    }
+  }
+  shots=shots.filter(s=>s.life>0);
+
+  // Gegner
+  const aInt=1.0;
+  for(const e of enemies){
+    if(e.flash>0)e.flash-=dt;
+    const dx=base.x-e.x, dz=base.z-e.z, d=Math.hypot(dx,dz);
+    e.dir=Math.atan2(dx,dz);
+    e.animPhase=(e.animPhase||0)+dt*7;
+    e.walkAmt = d>2.6 ? 1 : 0;
+    if(d>2.6){ e.x+=dx/d*e.speed*dt; e.z+=dz/d*e.speed*dt; }
+    else {
+      e.atk-=dt;
+      if(e.atk<=0){ e.atk=aInt; base.hp-=10; base.hit=0.15; sfx.baseHit();
+        const steal=Math.min(8,coins);
+        if(steal>0){ coins-=steal; addFloaty(base.x,base.z,"-"+steal,"#f85149"); }
+        if(base.hp<=0){ base.hp=0; gameOver("Dein Lager wurde zerstört!"); return; }
+      }
+    }
+    if(e.hp<=0){ e.dead=true; sfx.enemyDie();
+      pickups.push({x:e.x,z:e.z,val:5+wave,bob:Math.random()*6,spin:0});
+    }
+  }
+  enemies=enemies.filter(e=>!e.dead);
+
+  // Pickups einsammeln
+  for(const p of pickups){ p.bob+=dt*4; p.spin+=dt*3;
+    if(Math.hypot(p.x-P.x,p.z-P.z)<1.6){ coins+=p.val; p.got=true; sfx.coin();
+      addFloaty(P.x,P.z,"+"+p.val,"#ffd33d"); } }
+  pickups=pickups.filter(p=>!p.got);
+
+  // Floaties
+  for(const fl of floaties){ fl.y+=dt*1.4; fl.life-=dt; }
+  floaties=floaties.filter(fl=>fl.life>0);
+
+  // Wellen-Steuerung
+  if(phase==="build"){
+    phaseTimer-=dt;
+    if(phaseTimer<=0) startWave();
+  } else if(phase==="wave"){
+    if(spawnQueue>0){ spawnTimer-=dt; if(spawnTimer<=0){ spawnEnemy(); spawnQueue--; spawnTimer=0.9; } }
+    else if(enemies.length===0){ // Welle geschafft
+      const bonus=15+wave*5; coins+=bonus;
+      phase="build"; phaseTimer=12;
+      addFloaty(P.x,P.z,"Welle geschafft! +"+bonus,"#3fb950");
+    }
+  }
+  updateCamera();
+}
+
+function startWave(){
+  wave++; phase="wave";
+  spawnQueue = 3 + Math.floor(wave*1.5);
+  spawnTimer = 0.3; sfx.wave();
+}
+function spawnEnemy(){
+  const a=Math.random()*Math.PI*2, R=MAP-1;
+  const hp=18+wave*6, sp=Math.min(1.6+wave*0.12, 3.2);
+  enemies.push({ x:Math.sin(a)*R, z:Math.cos(a)*R, hp, maxHp:hp, speed:sp, atk:0, flash:0, dead:false });
+}
+function fire(){
+  const wpn=WEAPONS[P.weapon];
+  const tg=nearestEnemy(P.x,P.z,24, P.dir);
+  let dx,dz;
+  if(tg){ dx=tg.x-P.x; dz=tg.z-P.z; const l=Math.hypot(dx,dz); dx/=l; dz/=l; }
+  else { dx=Math.sin(P.dir); dz=Math.cos(P.dir); }
+  shots.push({ x:P.x, z:P.z+0, vx:dx*wpn.pspeed, vz:dz*wpn.pspeed, dmg:wpn.dmg, life:1.2, rgb:wpn.rgb });
+  P.fireCd=wpn.rate; P.aimT=0.2; P.dir=Math.atan2(dx,dz); sfx.shoot();
+}
+function spawnShot(x,z, tg, dmg, sp, rgb){
+  let dx=tg.x-x, dz=tg.z-z; const l=Math.hypot(dx,dz)||1; dx/=l; dz/=l;
+  shots.push({ x, z, vx:dx*sp, vz:dz*sp, dmg, life:1.2, rgb });
+}
+function nearestNode(){
+  let best=null,bd=2.6;
+  for(const n of nodes){ if(n.respawn>0)continue; const d=Math.hypot(n.x-P.x,n.z-P.z); if(d<bd){bd=d;best=n;} }
+  return best;
+}
+function nearestEnemy(x,z,range,dir){
+  let best=null,bd=range;
+  for(const e of enemies){
+    const dx=e.x-x, dz=e.z-z, d=Math.hypot(dx,dz);
+    if(d>bd)continue;
+    if(dir!==undefined){ // Kegel vor dem Spieler bevorzugen
+      const fx=Math.sin(dir), fz=Math.cos(dir);
+      if((dx*fx+dz*fz)/d < 0.2) continue;
+    }
+    bd=d; best=e;
+  }
+  return best;
+}
+function addFloaty(x,z,txt,color){ floaties.push({x,z,y:1.6,txt,color,life:1.1}); }
+function gameOver(reason){
+  running=false; sfx.over();
+  document.getElementById("overTitle").textContent="GAME OVER";
+  document.getElementById("overLine1").textContent=reason;
+  document.getElementById("overLine2").textContent="Welle "+wave+" erreicht · "+coins+" 🪙 gesammelt";
+  document.getElementById("over").style.display="flex";
+}
+
+/* ================= Render ================= */
+function drawSky(){
+  const rc=a=>"rgb("+a[0]+","+a[1]+","+a[2]+")";
+  const top=resolveColor(SCENE.skyTop), hor=resolveColor(SCENE.skyHorizon);
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,rc(top)); g.addColorStop(0.72,rc(hor)); g.addColorStop(1,rc(hor));
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  // Sonne oben-links (passend zur Lichtrichtung)
+  const sx=W*0.24, sy=H*0.17;
+  const sg=ctx.createRadialGradient(sx,sy,0, sx,sy,190);
+  sg.addColorStop(0,"rgba(255,252,228,0.95)"); sg.addColorStop(0.4,"rgba(255,246,205,0.35)");
+  sg.addColorStop(1,"rgba(255,246,205,0)");
+  ctx.fillStyle=sg; ctx.fillRect(0,0,W,H*0.62);
+}
+function buildScene(){
+  const tA=resolveColor(SCENE.tileA), tB=resolveColor(SCENE.tileB), tE=resolveColor(SCENE.tileEdge);
+  const TS=3, halfT=TS/2, R=13;
+  const pi=Math.round(P.x/TS), pj=Math.round(P.z/TS);
+  for(let i=pi-R;i<=pi+R;i++) for(let j=pj-R;j<=pj+R;j++){
+    const cx=i*TS, cz=j*TS;
+    const outside = Math.abs(cx)>MAP+halfT || Math.abs(cz)>MAP+halfT;
+    pushTile(cx,cz, halfT, outside ? tE : (((i+j)&1)?tA:tB));
+  }
+  // Schatten (Boden-Ebene)
+  pushShadow(base.x,base.z, 2.6);
+  for(const pl of PROP_PLACE) pushShadow(pl.x,pl.z, 0.5*pl.s);
+  for(const n of nodes){ if(n.respawn<=0) pushShadow(n.x,n.z, 0.72); }
+  for(const t of turretSlots){ if(t.built) pushShadow(t.x,t.z, 0.72); }
+  for(const e of enemies) pushShadow(e.x,e.z, 0.62);
+  for(const p of pickups) pushShadow(p.x,p.z, 0.32);
+  pushShadow(P.x,P.z, 0.68);
+  // Deko-Requisiten
+  for(const pl of PROP_PLACE) drawModel(PROPS[pl.m], pl.x,0,pl.z, pl.y*DEG, pl.s, IDLE);
+  // Lager (rot bei Treffer)
+  const baseTint = base.hit>0 ? (c)=>[Math.min(255,c[0]+90),(c[1]*0.55)|0,(c[2]*0.55)|0] : null;
+  drawModel(MODELS.lager, base.x,0,base.z, 0, 1, IDLE, {tint:baseTint});
+  // Erz-/Schrott-Knoten (schrumpfen beim Abbau)
+  for(const n of nodes){ if(n.respawn>0)continue;
+    const sc=0.8+0.35*(n.hp/n.max);
+    drawModel(n.type==="erz"?MODELS.erz:MODELS.schrott, n.x,0,n.z, 0, sc, IDLE); }
+  // Türme (Kopf richtet sich aus)
+  for(const t of turretSlots){ if(!t.built)continue;
+    drawModel(MODELS.turret, t.x,0,t.z, t.face||0, 1, IDLE); }
+  // Münzen (drehen sich)
+  for(const p of pickups){ const y=0.4+Math.sin(p.bob)*0.12;
+    drawModel(MODELS.coin, p.x,y,p.z, p.spin, 1, IDLE); }
+  // Gegner
+  for(const e of enemies){ const tint=e.flash>0?()=>[255,255,255]:null;
+    drawModel(MODELS.enemy, e.x,0,e.z, e.dir||0, 1, enemyAnim(e), {tint}); }
+  // Schüsse
+  for(const s of shots) pushBox(s.x,0.9,s.z, 0.16,0.16,0.16, s.rgb);
+  // Spieler
+  const ptint = P.hurt>0 ? ()=>[255,180,180] : null;
+  drawModel(MODELS.character, P.x,0,P.z, P.dir, 1, playerAnim(), {tint:ptint});
+  // Abbau-Funken
+  if(P.mineFx>0){ const n=nearestNode();
+    if(n) pushBox(n.x, 1.0+Math.random()*0.4, n.z, 0.1,0.1,0.1, [255,240,150]); }
+}
+function drawFaces(list){
+  list.sort((a,b)=>b.depth-a.depth);            // Maler-Algorithmus: fern zuerst
+  for(const f of list){ const p=f.pts; ctx.beginPath(); ctx.moveTo(p[0],p[1]);
+    for(let i=2;i<p.length;i+=2) ctx.lineTo(p[i],p[i+1]);
+    ctx.closePath(); ctx.fillStyle=f.color; ctx.fill(); }
+}
+function render(){
+  drawSky();
+  gFaces.length=0; dFaces.length=0; oFaces.length=0;
+  buildScene();
+  drawFaces(gFaces); drawFaces(dFaces); drawFaces(oFaces);   // Boden → Schatten → Objekte
+  drawOverlay();
+}
+
+/* ---- 2D-Overlay: Balken, HUD, Texte ---- */
+function worldBar(x,z, topY, w, frac, color){
+  const pr=project([x,topY,z]); if(pr.behind) return;
+  const bw=w, bh=5, bx=pr.x-bw/2, by=pr.y-10;
+  ctx.fillStyle="rgba(0,0,0,.6)"; ctx.fillRect(bx-1,by-1,bw+2,bh+2);
+  ctx.fillStyle=color; ctx.fillRect(bx,by, bw*Math.max(0,frac), bh);
+}
+function drawOverlay(){
+  // Lebensbalken Gegner & Basis
+  for(const e of enemies) worldBar(e.x,e.z, 2.3, 34, e.hp/e.maxHp, "#f85149");
+  worldBar(base.x,base.z, 4.6, 70, base.hp/base.maxHp, base.hp/base.maxHp>0.3?"#3fb950":"#f85149");
+
+  // Floaties
+  ctx.textAlign="center"; ctx.font="bold 15px Segoe UI";
+  for(const fl of floaties){ const pr=project([fl.x,fl.y+ (1.1-fl.life),fl.z]); if(pr.behind)continue;
+    ctx.globalAlpha=Math.max(0,fl.life); ctx.fillStyle="#000"; ctx.fillText(fl.txt,pr.x+1,pr.y+1);
+    ctx.fillStyle=fl.color; ctx.fillText(fl.txt,pr.x,pr.y); ctx.globalAlpha=1; }
+
+  // Abbau-Hinweis
+  const nn=nearestNode();
+  if(nn && phase!=null){ const pr=project([nn.x,1.6,nn.z]); if(!pr.behind){
+    ctx.textAlign="center"; ctx.font="bold 13px Segoe UI"; ctx.fillStyle="#ffd33d";
+    ctx.fillText(keys.KeyF?"⛏ abbauen…":"F = "+(nn.type==="erz"?"Erz":"Schrott")+" abbauen", pr.x, pr.y);
+  }}
+
+  // HUD oben
+  ctx.textAlign="left"; ctx.font="bold 16px Segoe UI";
+  panel(10,10,214,86);
+  ctx.fillStyle="#ffd33d"; ctx.fillText("🪙 "+coins+" Münzen", 20, 32);
+  ctx.font="12px Segoe UI"; ctx.fillStyle="#e6edf3";
+  ctx.fillText("⛏ "+TOOLS[P.tool].name, 20, 52);
+  ctx.fillText("🔫 "+WEAPONS[P.weapon].name, 20, 70);
+  // Spieler-HP
+  ctx.fillStyle="#8b949e"; ctx.fillText("Leben", 20, 88);
+  bar(64,78,140,10, P.hp/P.maxHp, "#3fb950");
+
+  // Basis / Welle rechts
+  panel(W-224,10,214,64);
+  ctx.font="bold 14px Segoe UI"; ctx.fillStyle="#e6edf3"; ctx.textAlign="left";
+  ctx.fillText("🏠 Lager", W-214, 32);
+  bar(W-140,22,120,10, base.hp/base.maxHp, base.hp/base.maxHp>0.3?"#3fb950":"#f85149");
+  ctx.font="12px Segoe UI";
+  if(phase==="build"){ ctx.fillStyle="#3fb950";
+    ctx.fillText("Aufbauphase – Welle "+(wave+1)+" in "+Math.ceil(phaseTimer)+"s", W-214, 56); }
+  else { ctx.fillStyle="#f85149";
+    ctx.fillText("⚔ Welle "+wave+" – Gegner: "+(enemies.length+spawnQueue), W-214, 56); }
+
+  // Zielkreuz
+  ctx.strokeStyle="rgba(255,255,255,.35)"; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(HALF_W-8,HALF_H); ctx.lineTo(HALF_W+8,HALF_H);
+  ctx.moveTo(HALF_W,HALF_H-8); ctx.lineTo(HALF_W,HALF_H+8); ctx.stroke();
+
+  // Großes Wellen-Banner
+  if(phase==="build" && phaseTimer>0 && phaseTimer<16){
+    ctx.textAlign="center"; ctx.font="bold 22px Segoe UI"; ctx.fillStyle="rgba(63,185,80,.9)";
+    ctx.fillText("Baue ab & rüste in der Werkstatt (B) auf!", HALF_W, 40);
+  }
+}
+function panel(x,y,w,h){ ctx.fillStyle="rgba(13,17,23,.72)"; ctx.strokeStyle="#30363d";
+  ctx.lineWidth=1; ctx.fillRect(x,y,w,h); ctx.strokeRect(x+.5,y+.5,w,h); }
+function bar(x,y,w,h,frac,color){ ctx.fillStyle="#21262d"; ctx.fillRect(x,y,w,h);
+  ctx.fillStyle=color; ctx.fillRect(x,y,w*Math.max(0,Math.min(1,frac)),h); }
+
+/* ================= Schleife ================= */
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  update(dt); render();
+  requestAnimationFrame(loop);
+}
+reset();
+updateCamera();
+requestAnimationFrame(loop);
+
+// Zum headless-Prüfen (siehe Preview-Workflow)
+window.__MM = { get state(){ return {coins,wave,phase,baseHp:base.hp,pHp:P.hp,
+    enemies:enemies.length, node:nearestNode()?1:0}; },
+  update, render, reset, press:(k,v)=>keys[k]=v,
+  P:()=>P, nodes:()=>nodes, enemies:()=>enemies, base:()=>base,
+  tp:(x,z)=>{P.x=x;P.z=z;}, startWave };
+})();
+</script>
+</body>
+</html>
